@@ -7,6 +7,7 @@
 - Le calcul se fait sur ce PC ou sur un serveur, et le montage continue pendant ce temps. Le détourage
   d'un sujet suit ces images.
 - « Coller les réglages » sur un clip d'un autre fichier lui laisse son propre détourage.
+- Sur un PC sans OpenGL 3.3, la fenêtre s'ouvre, puis un message dit pourquoi l'aperçu reste vide.
 
 ## 1.11.0
 

@@ -590,6 +590,22 @@ def test_save_and_recover_after_a_crash(window, tmp_path, monkeypatch, app):
     other.close()
 
 
+def test_the_window_opens_before_saying_the_picture_cannot_be_drawn(app, tmp_path, monkeypatch):
+    said = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *words: said.append(words[-1]))
+
+    def refuse(**_options):
+        raise ValueError("version 1.1")
+
+    monkeypatch.setattr("simplecut.ui.preview.moderngl.create_context", refuse)
+    window = MainWindow(tmp_path / "recovery")
+    window.show()
+    assert window.isVisible() and not said
+    wait(lambda: said)
+    assert "OpenGL 3.3" in said[0] and "version 1.1" in said[0]
+    window.close()
+
+
 def test_keys_are_reached_from_the_timeline_and_the_keyboard(window):
     clip = main(window)[0]
     window.timeline.select({clip.id})

@@ -199,10 +199,8 @@ class MainWindow(QMainWindow):
         self.preview = Preview(self.player, self.engine.project)
         self.preview.moved.connect(self._moved)
         self.preview.arrived.connect(self._arrived)
-        self.preview.unavailable.connect(
-            lambda reason: self._warn(f"L'aperçu a besoin d'OpenGL 3.3 : {reason}")
-        )
-        # En attente, car il arrive au milieu du dessin de l'image.
+        # En attente, car ils arrivent pendant l'ouverture de la fenêtre ou le dessin de l'image.
+        self.preview.unavailable.connect(self._no_preview, Qt.ConnectionType.QueuedConnection)
         self.preview.troubled.connect(self._say, Qt.ConnectionType.QueuedConnection)
         self.timeline = Timeline(self.engine, self.thumbnails)
         self.timeline.sought.connect(self.player.seek)
@@ -806,6 +804,13 @@ class MainWindow(QMainWindow):
 
     def _warn(self, message: str) -> None:
         QMessageBox.warning(self, "SimpleCut", message)
+
+    def _no_preview(self, reason: str) -> None:
+        self._warn(
+            "L'aperçu ne peut afficher aucune image : la carte graphique ou son pilote ne propose "
+            "pas OpenGL 3.3.\n\nInstaller le dernier pilote de la carte graphique règle souvent "
+            f"ce problème.\n\nDétail : {reason}"
+        )
 
     def _changed(self, project: Project) -> None:
         self._show_project(project)
