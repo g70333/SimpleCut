@@ -12,6 +12,7 @@ os.environ["SIMPLECUT_DATA"] = str(FOLDER / "data")  # rien dans les réglages d
 import av  # noqa: E402
 import numpy as np  # noqa: E402
 
+from simplecut.core.model import ProjectError  # noqa: E402
 from simplecut.export import job, outside  # noqa: E402
 from simplecut.export.convert import conversion, read  # noqa: E402
 from simplecut.media.timed import TimedVideo  # noqa: E402
@@ -46,11 +47,29 @@ def pictures(path: str) -> list[np.ndarray]:
         return [f[::4, ::4].astype(float) for f in frames]
 
 
+def opens(encoder: str) -> bool:
+    if encoder in outside.ENCODERS:
+        return outside.usable(encoder)
+    codec = av.CodecContext.create(encoder, "w")
+    codec.width, codec.height, codec.pix_fmt = WIDTH, HEIGHT, "yuv420p"
+    codec.time_base, codec.framerate = Fraction(1, 30), Fraction(30)
+    codec.open()
+    return True
+
+
 def main() -> None:
+    outside.install()
+    try:
+        job.create_context().release()
+    except ProjectError as reason:  # les machines de GitHub : l'export y est impossible
+        print(f"{reason}. Les encodeurs sont seulement ouverts, sans conversion.")
+        if missing := [e for e in sorted(NEEDED) if not opens(e)]:
+            raise SystemExit(f"En échec : {missing}") from None
+        print("Ouverts :", ", ".join(sorted(NEEDED)))
+        return
     film = str(FOLDER / "film.mp4")
     source(film)
     media, wanted = read(film), pictures(film)
-    outside.install()
     choose, failed = job._Render._choose_encoder, []
     for key, encoder in TRIED:
 

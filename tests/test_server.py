@@ -516,6 +516,20 @@ def test_a_short_task_does_not_wait_for_a_long_one(host, paired, video, monkeypa
     free.set()
 
 
+def test_a_file_being_read_is_replaced_a_little_later(tmp_path, monkeypatch):
+    path, replace, refused = tmp_path / "cles.json", os.replace, []
+
+    def busy(source, target):  # comme Windows, quand un autre programme lit le fichier
+        if len(refused) < 3:
+            refused.append(source)
+            raise PermissionError(5, "Accès refusé")
+        replace(source, target)
+
+    monkeypatch.setattr(identity.os, "replace", busy)
+    identity.write_secret(path, b"neuf")
+    assert path.read_bytes() == b"neuf" and [p.name for p in tmp_path.iterdir()] == ["cles.json"]
+
+
 def test_two_tasks_may_send_the_same_file(host, paired, tmp_path, monkeypatch):
     path = tmp_path / "gros.bin"
     path.write_bytes(os.urandom(5 << 20))

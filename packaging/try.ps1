@@ -15,6 +15,37 @@ function Install($more = "") {
     if ($done.ExitCode -ne 0) { Get-Content setup.log -Tail 40; throw "l'installation a échoué" }
 }
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "échec : $what" } }
+# Ce que fait une application qui ne montre pas sa fenêtre : ses fenêtres, puis où elle en est.
+function Explain($app) {
+    Add-Type -TypeDefinition @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class Windows {
+    delegate bool Seen(IntPtr window, IntPtr more);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Seen seen, IntPtr more);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+    public static void Show(uint wanted) {
+        EnumWindows((window, more) => {
+            uint process; GetWindowThreadProcessId(window, out process);
+            if (process == wanted) {
+                var title = new StringBuilder(200); GetWindowText(window, title, 200);
+                var kind = new StringBuilder(200); GetClassName(window, kind, 200);
+                Console.WriteLine("  fenêtre « " + title + " », " + kind + ", visible : " + IsWindowVisible(window));
+            }
+            return true;
+        }, IntPtr.Zero);
+    }
+}
+"@
+    [Windows]::Show($app.Id)
+    "  processeur : {0:N1} s, répond : {1}" -f $app.CPU, $app.Responding | Write-Host
+    $app | Stop-Process -Force
+    $code = "import faulthandler, runpy, sys; faulthandler.dump_traceback_later(25, exit=True); sys.argv = ['simplecut']; runpy.run_module('simplecut', run_name='__main__')"
+    Start-Process $python "-c `"$code`"" -NoNewWindow -Wait -RedirectStandardError plainte.txt
+    Get-Content plainte.txt -Tail 60 | Write-Host
+}
 function Open($arguments) {
     $app = Start-Process "$folder\python\SimpleCut.exe" $arguments -PassThru
     foreach ($i in 1..40) {
@@ -23,6 +54,7 @@ function Open($arguments) {
         if ($app.HasExited) { throw "l'application s'est fermée" }
         if ($app.MainWindowTitle -match "SimpleCut|Accueil") { break }
     }
+    if ($app.MainWindowTitle -notmatch "SimpleCut|Accueil") { Explain $app }
     if ($app.MainWindowTitle -notmatch "SimpleCut|Accueil") { throw "aucune fenêtre : $($app.MainWindowTitle)" }
     Write-Host "Fenêtre : $($app.MainWindowTitle)"
     $app | Stop-Process -Force

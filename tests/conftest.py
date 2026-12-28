@@ -173,6 +173,8 @@ def window(app, tmp_path, video, monkeypatch):
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QMessageBox
 
+    if app.property("undrawable"):
+        pytest.skip("pas d'OpenGL 3.3")
     from simplecut.ui.app import MainWindow
 
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)  # une fenêtre modale bloquerait
@@ -180,18 +182,21 @@ def window(app, tmp_path, video, monkeypatch):
     window.show()
     window.activateWindow()
     QTest.qWaitForWindowActive(window, 1000)
-    if window.preview._compositor is None:
-        pytest.skip("pas d'OpenGL 3.3")
-    window.import_files([video])
-    window.append(window.engine.project.media[0].id)
-    yield window
-    window.engine.mark_saved()
+    drawn = window.preview._compositor is not None
+    if drawn:
+        window.import_files([video])
+        window.append(window.engine.project.media[0].id)
+        yield window
+        window.engine.mark_saved()
     window.close()
     # Fermée, elle garderait une centaine de mégaoctets jusqu'à la fin de la suite.
     window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     del window
     gc.collect()
+    if not drawn:  # une seule fenêtre suffit pour le savoir : par centaines, elles épuisent Windows
+        app.setProperty("undrawable", True)
+        pytest.skip("pas d'OpenGL 3.3")
 
 
 def pause(milliseconds):
