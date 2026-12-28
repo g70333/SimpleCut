@@ -1,0 +1,67 @@
+name: Tests
+
+on:
+  push:
+    paths-ignore: ["**.md"]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Une seule version de Python par système : chaque minute compte dans le forfait de GitHub,
+        # et double sous Windows. Le 3.11 et le 3.13 reçoivent des bibliothèques différentes.
+        include:
+          - {os: windows-latest, python: "3.11"}
+          - {os: ubuntu-latest, python: "3.13"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Bibliothèques système
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg xvfb libegl1 libgl1 libgl1-mesa-dri libportaudio2 \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-image0 libxcb-render-util0
+      - run: pip install -e .[dev]
+      - run: ruff check .
+      - name: Tests (Linux, avec écran virtuel)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1400x900x24" python -m pytest -q
+      # Les machines Windows de GitHub n'ont pas OpenGL 3.3 : les tests de rendu y sont sautés.
+      - name: Tests (Windows)
+        if: runner.os == 'Windows'
+        run: python -m pytest -q -rs
+      - name: Lanceur SimpleCut.bat
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Comme sur un PC où seul "python" existe : le lanceur "py" est masqué.
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path "$_\py.exe") }) -join ';'
+          $env:PATH += ";$env:SystemRoot\System32"
+          if (Get-Command py -ErrorAction SilentlyContinue) { throw "py est encore visible" }
+          cmd /c "SimpleCut.bat < nul"
+          if ($LASTEXITCODE -ne 0) { throw "le lanceur a échoué" }
+          Start-Sleep 8
+          $app = Get-Process pythonw -ErrorAction SilentlyContinue
+          if (-not $app) { throw "l'application ne s'est pas ouverte" }
+          $app | Stop-Process -Force
+          # Une version aux dépendances différentes les installe, sans refaire .venv.
+          Set-Content .venv\installed "ok"
+          cmd /c "SimpleCut.bat < nul"
+          Start-Sleep 8
+          $app = Get-Process pythonw -ErrorAction SilentlyContinue
+          if (-not $app) { throw "l'application ne s'est pas ouverte après la mise à jour" }
+          $app | Stop-Process -Force
+          if ((Get-FileHash pyproject.toml).Hash -ne (Get-FileHash .venv\installed).Hash) { throw "mise à jour non notée" }

@@ -1,0 +1,69 @@
+name: Installateur Windows
+
+# À chaque changement de version ou du programme d'installation.
+on:
+  push:
+    paths: ["packaging/**", "pyproject.toml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python packaging/build.py
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --version 6.7.1 -y --no-progress }
+          & $iscc /Q packaging\simplecut.iss
+          if ($LASTEXITCODE -ne 0) { throw "l'installateur n'a pas été fabriqué" }
+          Get-ChildItem dist | Format-Table Name, Length
+      - name: L'installer et s'en servir, sans aucun Python sur le PC
+        shell: pwsh
+        run: packaging\try.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SimpleCut-installation
+          path: dist/*.exe
+          compression-level: 0
+          if-no-files-found: error
+
+  # Sur `main`, une version dont le numéro n'est pas encore publié le devient, si tout le reste est
+  # bon. L'application la propose alors à tout le monde.
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [tests, installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: SimpleCut-installation
+          path: dist
+      - name: Publier la version
+        run: |
+          version=$(python3 packaging/notes.py)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "La version $version est déjà publiée."
+            exit 0
+          fi
+          git archive --format=zip -o "dist/SimpleCut-$version-source.zip" HEAD
+          gh release create "v$version" dist/* --target "$GITHUB_SHA" \
+            --title "SimpleCut $version" --notes-file notes.md

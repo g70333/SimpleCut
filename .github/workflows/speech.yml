@@ -1,0 +1,36 @@
+name: Transcription réelle
+
+# Installe le vrai module et télécharge un vrai modèle : seulement quand ce code change.
+on:
+  push:
+    paths: ["simplecut/speech/**", ".github/workflows/speech.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  speech:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e .
+      - name: Une voix de synthèse, transcrite comme le ferait l'application
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $voice.SetOutputToWaveFile("$pwd\voice.wav")
+          $voice.Speak("The quick brown fox jumps over the lazy dog. Video editing should be fast and simple.")
+          $voice.Dispose()
+          $file = "$pwd\voice.wav".Replace('\', '/')
+          '{"files": ["' + $file + '"], "model": "small", "language": "en", "device": "auto"}' |
+            Out-File job.json -Encoding utf8NoBOM
+          python -m simplecut speech-job job.json
+          if ($LASTEXITCODE -ne 0) { throw "la transcription a échoué" }
+          python -c "from simplecut.speech.transcript import recall; t = recall('voice.wav', 'small', 'en'); print(t); s = ' '.join(w.text for w in t.words).lower(); assert 'brown fox' in s and 'video editing' in s; assert all(a.start <= b.start for a, b in zip(t.words, t.words[1:]))"
