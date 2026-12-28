@@ -18,7 +18,7 @@ from typing import Any
 import av
 import numpy as np
 
-from ..core import model
+from ..core import model, reusable
 from ..core.commands import Engine
 from ..core.made import read_recipe
 from ..core.model import (
@@ -48,7 +48,7 @@ from ..export.formats import FORMATS
 from ..export.job import Settings, describe
 from ..matting import subject as matting
 from ..matting.engine import USUAL
-from ..media import between, reaction, rhythm
+from ..media import between, effect_file, reaction, rhythm
 from ..media.source import PEAKS_PER_SECOND, VideoReader, probe, read_peaks
 from ..motion import follow as motion
 from ..render.cutout import find_screen
@@ -113,6 +113,18 @@ class Session:
         number = clip._id if isinstance(clip, Clip) else int(clip)
         self.model.get_clip(number)
         return number
+
+    def dress(self, name: str, clip_ids: list[int], start: int) -> Clip:
+        """Pose un effet enregistré, et donne le clip qui le porte."""
+        found = next((p for p in effect_file.listed() if _plain(p.stem) == _plain(name)), None)
+        if found is None:
+            raise ProjectError(f"Aucun effet nommé « {name} » dans « Mes effets »")
+        before = {c.id for c in self.model.clips}
+        self.engine.run("add_effect", content=effect_file.read(found), name=found.stem,
+                        clip_ids=clip_ids, start=start)  # fmt: skip
+        videos = {t.id for t in self.model.tracks_of(VIDEO)}
+        new = (c for c in self.model.clips if c.id not in before and c.track_id in videos)
+        return Clip(self, next(new).id)
 
 
 class Media:
@@ -605,6 +617,52 @@ class Clip(_Rack):
         """Sorte et réglages d'un son de la fabrique, ou None."""
         media = self._session.model.source(self._data)
         return read_recipe(media.path) if media.is_made else None
+
+    def apply_effect(self, name: str, **settings) -> Clip:
+        """Pose un effet de « Mes effets » sur ce clip, et renvoie le clip qui le porte.
+        `settings` : voir `set_effect`."""
+        clip = self._session.dress(name, [self._id], self._data.start)
+        if settings:
+            clip.set_effect(**settings)
+        return clip
+
+    @property
+    def effect(self) -> str | None:
+        """Nom de l'effet enregistré que porte ce clip, ou None."""
+        media = self._session.model.source(self._data)
+        return media.name if media.effect and media.effect.source else None
+
+    @property
+    def effect_settings(self) -> dict[str, Any]:
+        """Réglages que montre cet effet, par leur nom. Pour un réglage animé, la force de son
+        mouvement, 1 à l'origine."""
+        if self.effect is None:
+            raise ProjectError("Ce clip n'a pas d'effet enregistré")
+        project = self._session.model
+        media = project.source(self._data)
+        scene = project.opened(media.id)
+        return {k.label: reusable.knob_value(scene, k) for k in media.effect.knobs}
+
+    def set_effect(self, speed: float | None = None, **settings) -> None:
+        """Change des réglages de l'effet, pour ce clip seulement : `clip.set_effect(Lueur=0.8)`, ou
+        `clip.set_effect(**{"Couleur du texte": "#ff0000"})`. `speed` : vitesse des mouvements."""
+        names = [_plain(label) for label in self.effect_settings]
+        for label, value in settings.items():
+            if _plain(label) not in names:
+                known = ", ".join(self.effect_settings) or "aucun"
+                raise ProjectError(f"Réglage inconnu : {label}. Choix : {known}")
+            knob = names.index(_plain(label))
+            self._run("turn_knob", clip_ids=[self._id], knob=knob, value=value)
+        if speed is not None:
+            self._run("fit_effects", clip_ids=[self._id], pace=speed)
+
+    def fit_effect(self) -> None:
+        """Remet l'effet à la durée du clip, après une coupe par exemple."""
+        self._run("fit_effects", clip_ids=[self._id])
+
+    def remove_effect(self) -> None:
+        """Rend au clip ce qu'il était avant l'effet."""
+        self._run("drop_effects", clip_ids=[self._id])
 
     def split(self, at: float) -> Clip:
         """Coupe à cet instant de la timeline, et renvoie la partie droite."""
@@ -1156,6 +1214,11 @@ class Timeline:
         session.engine.run("add_subtitles", cues=[[c.start, c.end, c.text] for c in found], **look)
         return [clip for clip in self.clips if clip._id not in before]
 
+    def add_effect(self, name: str, at: float = 0) -> Clip:
+        """Pose un effet de « Mes effets » au-dessus du montage, à cet instant. Celui qui montre la
+        vidéo d'un clip se pose avec `clip.apply_effect`."""
+        return self._session.dress(name, [], self._session.frames(at))
+
     def nest(self, clips: list[Clip], name: str = "") -> None:
         """Range ces clips dans une séquence, qui les remplace."""
         ids = [self._session.clip(c) for c in clips]
@@ -1204,7 +1267,12 @@ class Project:
     @property
     def media(self) -> list[Media]:
         """Tous les médias du projet."""
-        return [Media(self._session, m.id) for m in self._session.model.media]
+        return [Media(self._session, m.id) for m in self._session.model.media if not m.effect]
+
+    @property
+    def effects(self) -> list[str]:
+        """Noms des effets enregistrés dans « Mes effets »."""
+        return [path.stem for path in effect_file.listed()]
 
     def find(self, name: str) -> Media:
         """Média portant ce nom, avec ou sans son extension."""

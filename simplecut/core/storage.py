@@ -15,10 +15,12 @@ from pathlib import Path
 
 from .made import is_made
 from .model import Project, ProjectError, from_dict, to_dict
+from .reusable import without_lost_effects
 
 APPLICATION_ID = 0x53435554  # "SCUT"
 _MEDIA = (
-    "id path name duration has_video has_audio width height fps is_image is_sequence is_scene"
+    "id path name duration has_video has_audio width height fps "
+    "is_image is_sequence is_scene effect"
 ).split()
 _CLIPS = (
     "id media_id track_id start length source_in link anchor look "
@@ -64,7 +66,13 @@ def save(
             db.executemany("INSERT INTO meta VALUES (?, ?)", [(k, str(v)) for k, v in meta.items()])
             db.executemany(
                 f"INSERT INTO media VALUES ({', '.join('?' * (len(_MEDIA) + 1))})",
-                [[*(m[k] for k in _MEDIA), _relative(m["path"], folder)] for m in data["media"]],
+                [
+                    [
+                        *(json.dumps(m[k]) if k == "effect" else m[k] for k in _MEDIA),
+                        _relative(m["path"], folder),
+                    ]
+                    for m in data["media"]
+                ],
             )
             if cover:
                 db.execute("DROP TABLE IF EXISTS cover")
@@ -132,6 +140,7 @@ def load_with_original(path: str | Path) -> tuple[Project, str | None]:
             # Si le dossier du projet a été déplacé avec ses fichiers, on les retrouve à côté.
             for media in data["media"]:
                 media["path"] = _found(media["path"], media["relative"], path.parent)
+                media["effect"] = json.loads(media.get("effect") or "null")
             luts = {lut: _found(lut, near, path.parent) for lut, near in luts.items()}
             masks = {mask: _found(mask, near, path.parent) for mask, near in masks.items()}
             places = {place: _found(place, near, path.parent) for place, near in places.items()}
@@ -152,7 +161,7 @@ def load_with_original(path: str | Path) -> tuple[Project, str | None]:
                             grade["lut"] = luts[grade["lut"]]
     except (sqlite3.Error, ValueError, TypeError, KeyError) as error:
         raise ProjectError(f"Projet illisible : {error}") from error
-    return from_dict(data), data.get("original")
+    return without_lost_effects(from_dict(data)), data.get("original")
 
 
 @dataclass(frozen=True)

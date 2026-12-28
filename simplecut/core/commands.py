@@ -17,7 +17,7 @@ from fractions import Fraction
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
-from . import graph, motions, pace, puppet
+from . import graph, motions, pace, puppet, reusable
 from .made import MADE, defaults, read_recipe, recipe, samples
 from .made import RATE as MADE_RATE
 from .model import (
@@ -36,11 +36,13 @@ from .model import (
     Animation,
     Clip,
     Key,
+    Look,
     Marker,
     Media,
     Pin,
     Project,
     ProjectError,
+    Recipe,
     Sequence,
     Sound,
     Strip,
@@ -2033,6 +2035,186 @@ def unfilm(project: Project, clip_ids: list[int]) -> Project:
         raise ProjectError("Ce clip n'est pas filmé dans une scène")
     ids = project.with_partners(clip_ids)
     return _change(project, ids, lambda c: replace(c, media_id=c.fill or c.media_id, fill=0))
+
+
+@command("Poser un effet")
+def add_effect(
+    project: Project,
+    content: dict[str, Any],
+    name: str = "Effet",
+    clip_ids: list[int] | None = None,
+    start: int = 0,
+) -> Project:
+    """Pose un effet enregistré sur des clips, à la durée de chacun. Un effet sans emplacement vidéo
+    se pose au-dessus d'eux, ou à partir de l'image `start` si aucun n'est donné. `content` : voir
+    `reusable.gather`."""
+    name = name.strip() or "Effet"
+    small, root, _recipe = reusable.read(content)
+    slot = reusable.has_slot(small.opened(root))
+    clips = [project.get_clip(i) for i in dict.fromkeys(clip_ids or ())]
+    if any(project.get_track(c.track_id).kind != VIDEO or c.rig for c in clips):
+        raise ProjectError("Un effet se pose sur une vidéo, une image ou un titre")
+    if slot and not clips:
+        raise ProjectError("Choisir les clips qui reçoivent l'effet")
+    for clip in clips:
+        project, scene = reusable.implant(project, content, clip.length, name)
+        if slot:
+            project = _dressed(project, clip, scene)
+        else:
+            project = _overlaid(project, scene, clip.start, clip.length, clip.track_id)
+    if not clips:
+        project, scene = reusable.implant(project, content, None, name)
+        length = round(project.get_media(scene).duration * project.fps)
+        project = _overlaid(project, scene, max(0, start), length, project.main_track.id)
+    return project
+
+
+def _dressed(project: Project, clip: Clip, scene: int) -> Project:
+    """Le clip, filmé dans l'effet. Ses transitions restent entre lui et le plan d'avant."""
+    kinds = {t.id: t.kind for t in project.tracks}
+    group = [project.get_clip(i) for i in project.with_partners([clip.id])]
+    mixes = {kinds[c.track_id]: c.transition for c in group if c.transition}
+    heard = {kinds[c.track_id] for c in group}
+    if mixes:
+        project = _change(project, [c.id for c in group], lambda c: replace(c, transition=None))
+    project = film(project, [clip.id], scene)
+    inside = project.media[-1]
+    inside = replace(inside, name=project.get_media(scene).name, effect=Recipe())
+    project = replace(project, media=(*project.media[:-1], inside))
+    kinds = {t.id: t.kind for t in project.tracks}
+    new = [c.id for c in project.clips if c.media_id == scene]
+    if AUDIO not in heard and not _heard(project, scene):
+        silent = {i for i in new if kinds[project.get_clip(i).track_id] == AUDIO}
+        project, new = _without(project, silent), [i for i in new if i not in silent]
+    return _change(
+        project, new, lambda c: replace(c, transition=mixes.get(kinds[c.track_id], c.transition))
+    )
+
+
+def _heard(project: Project, scene: int) -> bool:
+    inside = project.opened(scene)
+    return any(inside.on_track(t.id) for t in inside.tracks_of(AUDIO))
+
+
+def _overlaid(project: Project, scene: int, start: int, length: int, over: int) -> Project:
+    """Pose un effet sans emplacement vidéo, au-dessus de la piste `over`."""
+    pictures = [t.id for t in project.tracks_of(VIDEO)]
+    above = pictures[pictures.index(over) + 1 :]
+    if not above:
+        project, track = _add_track(project, VIDEO)
+        above = [track]
+    first = project.next_id
+    clip = Clip(first, scene, above[0], start, length, link=first)
+    sound = replace(clip, id=first + 1, track_id=project.tracks_of(AUDIO)[0].id)
+    project = _place_free(replace(project, next_id=first + 2), clip)
+    if not _heard(project, scene):
+        return _anchor(project, {first})
+    return _anchor(_place_free(project, sound), {first})
+
+
+def _effect_of(project: Project, clip_id: int) -> Media:
+    media = project.source(project.get_clip(clip_id))
+    if not media.effect or not media.effect.source:
+        raise ProjectError("Ce clip n'a pas d'effet enregistré")
+    return media
+
+
+@command("Séparer un effet")
+def own_effects(project: Project, clip_ids: list[int]) -> Project:
+    """Donne à chaque clip sa propre copie de son effet, si d'autres la montrent aussi : la modifier
+    ne changera que lui."""
+    for clip_id in clip_ids:
+        media, mine = _effect_of(project, clip_id), project.with_partners([clip_id])
+        shown = [c.id for s in project.sequences for c in s.clips if c.media_id == media.id]
+        if set(shown) <= mine:
+            continue
+        project, number = reusable.twin(project, media.id)
+        project = _change(
+            project, mine,
+            lambda c, old=media.id, new=number: replace(c, media_id=new) if c.media_id == old else c
+        )  # fmt: skip
+    return project
+
+
+def _change_effects(project: Project, clip_ids: list[int], change) -> Project:
+    project = own_effects(project, clip_ids)
+    for clip_id in dict.fromkeys(clip_ids):
+        media = _effect_of(project, clip_id)
+        sequence = reusable.content_of(project, media.id)
+        sequence, recipe = change(project.get_clip(clip_id), sequence, media.effect)
+        project = reusable.with_content(project, sequence, recipe)
+    return project
+
+
+@command("Régler un effet")
+def turn_knob(project: Project, clip_ids: list[int], knob: int, value: Any) -> Project:
+    """Change un des réglages que montre un effet, le numéro `knob` à partir de 0. Pour un réglage
+    animé, `value` est la force de son mouvement : 1 le laisse tel quel."""
+    return _change_effects(
+        project,
+        clip_ids,
+        lambda _clip, sequence, recipe: reusable.turned(sequence, recipe, knob, value),
+    )
+
+
+@command("Adapter un effet")
+def fit_effects(project: Project, clip_ids: list[int], pace: float | None = None) -> Project:
+    """Remet des effets à la durée de leur clip. `pace` change la vitesse de leurs mouvements."""
+
+    def fit(clip: Clip, sequence: Sequence, recipe: Recipe):
+        return reusable.fitted(project, sequence, recipe, clip.length, pace)
+
+    begun = {i: project.get_clip(i) for i in clip_ids}
+    if any(c.source_in or c.paced for c in begun.values()):
+        raise ProjectError("Ce clip a été coupé ou accéléré : son effet garde sa durée")
+    return _change_effects(project, clip_ids, fit)
+
+
+@command("Retirer un effet")
+def drop_effects(project: Project, clip_ids: list[int]) -> Project:
+    """Rend à des clips ce qu'ils étaient avant leur effet."""
+    for clip_id in dict.fromkeys(clip_ids):
+        if (clip := project.find_clip(clip_id)) is None:  # parti avec le précédent
+            continue
+        _effect_of(project, clip_id)
+        group = project.with_partners([clip_id])
+        if not clip.fill:
+            project = _without(project, group)
+            continue
+        inside = reusable.content_of(project, clip.fill)
+        outer = [project.get_clip(i) for i in group]
+        if not all(_plain(c) for c in outer) or len(inside.clips) > len(outer):
+            project = unfilm(project, [clip_id])
+            continue
+        kinds = {t.id: t.kind for t in (*project.tracks, *inside.tracks)}
+        clips = {kinds[c.track_id]: c for c in inside.clips}
+        if len(clips) < len(inside.clips):
+            project = unfilm(project, [clip_id])
+            continue
+        restored = {c.id: _restored(project, c, clips.get(kinds[c.track_id])) for c in outer}
+        project = project.with_clips(
+            c for old in project.clips if (c := restored.get(old.id, old)) is not None
+        )
+    return project
+
+
+def _plain(clip: Clip) -> bool:
+    return not clip.paced and not clip.animations and clip.look == Look()
+
+
+def _restored(project: Project, outer: Clip, inner: Clip | None) -> Clip | None:
+    """Le clip d'origine, à la place de l'effet qui le montrait."""
+    if inner is None:
+        return None
+    begin = round(outer.source_in * project.fps)
+    if begin > inner.start:
+        inner = _cut_edge(project, inner, "start", begin)
+    if begin + outer.length < inner.end:
+        inner = _cut_edge(project, inner, "end", begin + outer.length)
+    return replace(
+        inner, id=outer.id, track_id=outer.track_id, start=outer.start, link=outer.link,
+        anchor=outer.anchor, transition=outer.transition,
+    )  # fmt: skip
 
 
 @command("Ouvrir une séquence")

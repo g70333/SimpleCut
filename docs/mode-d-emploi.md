@@ -4,7 +4,7 @@ Chaque partie se lit seule. Pour installer SimpleCut, voir la [présentation](..
 
 - **Commencer** : [premier montage](#premier-montage), [accueil et modèles](#accueil-et-modèles)
 - **Monter** : [gestes sur la timeline](#gestes-sur-la-timeline), [plusieurs clips à la fois](#plusieurs-clips-à-la-fois), [montage par le texte](#montage-par-le-texte), [sous-titres automatiques](#sous-titres-automatiques), [vitesse et ralentis](#vitesse-et-ralentis)
-- **Image** : [couleur](#couleur), [titres et polices](#titres-et-polices), [effets](#effets), [nœuds](#nœuds), [fond vert](#fond-vert), [détourer sans fond vert](#détourer-sans-fond-vert), [suivi](#suivi), [marionnette](#marionnette), [3D](#3d), [scène 3D](#scène-3d), [proxies](#proxies), [vidéos HDR](#vidéos-hdr)
+- **Image** : [couleur](#couleur), [titres et polices](#titres-et-polices), [effets](#effets), [nœuds](#nœuds), [fond vert](#fond-vert), [détourer sans fond vert](#détourer-sans-fond-vert), [suivi](#suivi), [marionnette](#marionnette), [3D](#3d), [scène 3D](#scène-3d), [mes effets](#mes-effets), [proxies](#proxies), [vidéos HDR](#vidéos-hdr)
 - **Son** : [son](#son)
 - **Exporter** : [vitesse d'export](#vitesse-dexport), [exporter sans interface](#exporter-sans-interface)
 - **Automatiser** : [assistant](#assistant), [scripts](#scripts)
@@ -417,6 +417,38 @@ la gauche, de la droite ou de l'arrière selon sa place.
 
 Beaucoup de grandes images demandent de la mémoire : 50 couches en Full HD en prennent environ 2 Go.
 
+## Mes effets
+
+Un effet enregistré est un ensemble de réglages, d'images clés, de titres, de calques, de lumières ou de
+sons, à reposer d'un geste sur d'autres clips, dans tous les projets.
+
+**En créer un.** Régler et animer un clip, avec au besoin des titres ou des images au-dessus. Choisir le
+tout, puis clic droit, « Enregistrer comme effet… ». La vidéo de la piste la plus basse devient la partie
+à remplir : l'effet montrera à sa place celle du clip qui le reçoit. Sans vidéo parmi les clips choisis,
+l'effet se pose au-dessus du montage. Une scène 3D s'enregistre avec le bouton du même nom, dans l'onglet
+Scène, et son emplacement vidéo est la partie à remplir.
+
+La fenêtre propose les réglages qui font l'effet. Ceux qui sont cochés se changeront ensuite sur chaque
+clip, sous le nom écrit à côté. Enregistrer sous un nom déjà pris remplace l'effet.
+
+**Le poser.** Le glisser de l'onglet « Mes effets » sur un clip de la timeline, ou double-cliquer dessus
+pour l'appliquer aux clips choisis. Déposé sur un clip choisi, il va à toute la sélection. Un clip peut en
+porter plusieurs, l'un par-dessus l'autre.
+
+**Sa durée.** L'effet prend celle du clip. Selon le choix fait à l'enregistrement, son début et sa fin
+gardent leur rythme et seul le moment le plus calme s'allonge, ou tout l'effet s'étire. Si le clip change
+de durée ensuite, « Adapter l'effet à la durée du clip » le recale.
+
+**Le régler.** Panneau de droite, page Effets. Un réglage animé montre la force de son mouvement : 0 % le
+supprime, 200 % le double. « Vitesse » change celle du début et de la fin. « Ouvrir l'effet » donne accès à
+tout le reste. Ces changements ne concernent que les clips choisis. « Mettre à jour l'effet enregistré » les
+garde pour les prochaines poses, sans rien changer aux clips déjà habillés. « Retirer l'effet » rend au clip
+ce qu'il était.
+
+**L'envoyer.** Dans « Mes effets », clic droit, « Enregistrer une copie à envoyer… ». Le fichier `.scfx`
+contient l'effet et les images, vidéos et sons qu'il ajoute, jamais la vidéo du clip d'origine. Le
+destinataire le glisse dans la fenêtre de SimpleCut. Les polices ajoutées à la main n'en font pas partie.
+
 ## Proxies
 
 Un proxy est une copie légère d'une vidéo lourde (4K, 60 images par seconde…). L'aperçu la lit à la place
@@ -584,7 +616,8 @@ demande.
 
 L'assistant n'exécute pas de code et ne touche pas aux fichiers : il dispose d'une liste fermée de
 gestes de montage. Il ne voit pas les images et n'entend pas le son. Avec Claude, la demande, les noms
-des médias, la description du montage et les transcriptions utiles sont envoyés à Anthropic.
+des médias et des effets enregistrés, la description du montage et les transcriptions utiles sont envoyés à
+Anthropic.
 
 ## Scripts
 
@@ -605,6 +638,14 @@ ralenti.fill_slow_motion()  # images intermédiaires
 
 timeline.title("Bonjour", start=1, duration=3)
 project.export("vlog.mp4", size=1080)
+```
+
+Un effet enregistré se pose et se règle par son nom :
+
+```python
+for plan in timeline.video[0].clips:
+    plan = plan.apply_effect("Pulsation", Lueur=0.8)
+print(plan.effect_settings)
 ```
 
 Le son se règle de la même façon :

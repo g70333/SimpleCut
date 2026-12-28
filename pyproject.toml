@@ -1,6 +1,6 @@
 [project]
 name = "simplecut"
-version = "1.12.0"
+version = "1.13.0"
 description = "Logiciel de montage vidéo scriptable"
 license = "Apache-2.0 AND LicenseRef-Commons-Clause-1.0"
 license-files = ["LICENSE", "NOTICE.md"]
