@@ -7,8 +7,10 @@ import json
 import os
 import socket
 import ssl
+import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,6 +26,7 @@ _GLANCE = 4  # secondes pour savoir si un serveur est là
 _PATIENCE = 30
 _FIRST = 10  # de même, tant qu'il n'a pas répondu une première fois
 _INSISTS = 4 * 3600  # secondes à chercher un serveur qui ne répond plus, pendant une tâche
+_keeping = threading.Lock()  # une seule tâche à la fois note les empreintes
 
 
 Progress = Callable[[int, int], None]
@@ -319,10 +322,12 @@ def known_fingerprint(path: str, progress: Callable[[int], None] = lambda done: 
     if path in known and known[path][:2] == now:
         return known[path][2]
     digest = fingerprint_of(path, progress)
-    known = read()  # d'autres tâches ont pu y écrire pendant cette longue lecture
-    known.pop(path, None)
-    known = dict(list(known.items())[-20000:]) | {path: [*now, digest]}
-    identity.write_secret(kept, json.dumps(known).encode())
+    with _keeping:
+        known = read()  # d'autres tâches ont pu y écrire pendant cette longue lecture
+        known.pop(path, None)
+        known = dict(list(known.items())[-20000:]) | {path: [*now, digest]}
+        with suppress(OSError):  # sans cette note, l'empreinte sera seulement recalculée
+            identity.write_secret(kept, json.dumps(known).encode())
     return digest
 
 

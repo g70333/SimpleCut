@@ -40,7 +40,15 @@ def write_secret(path: Path, data: bytes) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     with open(os.open(partial, flags, 0o600), "wb") as file:
         file.write(data)
-    os.replace(partial, path)
+    for left in range(50, -1, -1):
+        try:
+            os.replace(partial, path)
+            return
+        except PermissionError:  # sous Windows, quelqu'un le lit : quelques instants suffisent
+            if not left:
+                partial.unlink(missing_ok=True)
+                raise
+            time.sleep(0.02)
 
 
 def new_key() -> ec.EllipticCurvePrivateKey:
