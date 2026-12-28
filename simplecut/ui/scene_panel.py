@@ -45,6 +45,7 @@ class ScenePanel(QWidget):
     crossed = Signal()
     opened = Signal(int)  # une autre scène, ou 0 pour une nouvelle
     renamed = Signal(int)
+    kept = Signal()  # enregistrer la scène comme effet
 
     def __init__(self):
         super().__init__()
@@ -115,6 +116,11 @@ class ScenePanel(QWidget):
         for part in (self.gap, self.chance, line, self.apply, self.fade, self.cross):
             column.addLayout(part) if part is line else column.addWidget(part)
 
+        self.keep = QPushButton("Enregistrer comme effet…")
+        self.keep.setToolTip("Pour poser cette scène sur d'autres clips, dans tous les projets")
+        self.keep.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.keep.clicked.connect(self.kept)
+
         column = QVBoxLayout(self)
         column.setContentsMargins(12, 10, 12, 12)
         column.setSpacing(8)
@@ -124,6 +130,7 @@ class ScenePanel(QWidget):
         column.addLayout(top)
         column.addWidget(self.list, 1)
         column.addWidget(self.depth)
+        column.addWidget(self.keep)
 
     def show_scene(self, project: Project, selection: set[int]) -> None:
         self._project, self._selected = project, set(selection)
@@ -140,6 +147,7 @@ class ScenePanel(QWidget):
             self._mark(self.list.invisibleRootItem())
         targets = self.targets()
         self.depth.setVisible(bool(self._layers()))
+        self.keep.setEnabled(bool(project.clips))
         self.fade.setChecked(bool(targets) and all(c.look.near for c in targets))
         picked = any(c.id in self._selected for c in targets)
         which = "couches choisies" if picked else "couches"
@@ -159,7 +167,9 @@ class ScenePanel(QWidget):
         return [c for c in project.clips if c.track_id in videos and c.rig in ("", "slot")]
 
     def _list_scenes(self, project: Project) -> None:
-        scenes = [m for m in project.media if m.is_scene]
+        scenes = [
+            m for m in project.media if m.is_scene and (not m.effect or m.id == project.current)
+        ]
         names = [(m.name, m.id) for m in scenes] + [("Renommer la scène…", -1)]
         names.append(("Nouvelle scène", 0))
         with QSignalBlocker(self._scenes):

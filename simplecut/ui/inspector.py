@@ -57,6 +57,7 @@ from ..render.cutout import MATTE
 from .between_box import BetweenBox
 from .color_page import LABELS, LutChoice, Tones, Wheels, wheel_fields
 from .curves import CurveEditor, ease_name
+from .effect_section import EffectSection, effect_of
 from .effects_page import PRESETS, FollowTool, ScreenTool, effect_shown
 from .font_picker import FontButton
 from .icons import IconButton
@@ -183,6 +184,15 @@ _SIZES = {"720p": 720, "1080p": 1080, "1440p": 1440, "2160p 4K": 2160, "4320p 8K
 def _page_of(node: Node) -> str:
     """Page qui règle un nœud."""
     return "Couleur" if node.kind == "color" else "Effets"
+
+
+# Réglages d'une image, par leur nom : ce qu'un effet enregistré peut montrer.
+FIELDS = {
+    field.name: field
+    for page in ("Image", "Couleur", "Effets")
+    for fields in _PAGES[page].values()
+    for field in fields
+}
 
 
 class SpeedSection(Section):
@@ -648,6 +658,7 @@ class Inspector(QWidget):
         self.pipettes: dict[str, QAbstractButton] = {}
         self.zone = 0  # zone réglée par les pages Couleur et Effets, 0 pour toute l'image
         self._zone_told = 0
+        self.known_effects: set[str] = set()  # ceux de « Mes effets », par leur numéro
         self._effects_shown: set[str] = set()  # curseurs d'effets montrés
         self._effects_of: tuple[int, int] | None = None  # clip et nœud auxquels ils se rapportent
         self.zones = ZoneBar()
@@ -683,6 +694,7 @@ class Inspector(QWidget):
         self.follow = FollowTool()
         self.follow.wanted.connect(self.follow_wanted)
         self.puppet = PuppetTool()
+        self.worn = EffectSection(FIELDS)
         self.sections: dict[tuple[str, str], Section] = {}
         self._columns: dict[str, QVBoxLayout] = {}
         self.title = TitleSection()
@@ -733,6 +745,8 @@ class Inspector(QWidget):
             column.addWidget(self.title)
         elif name == "Couleur":
             column.addLayout(self._color_tools())
+        elif name == "Effets":
+            column.addWidget(self.worn)
         # Les réglages de couleur sont ceux de la zone choisie.
         named = {"Couleur": self._named, "Effets": self.stepped}.get(name, dict)
         for title, fields in _PAGES[name].items():
@@ -955,6 +969,14 @@ class Inspector(QWidget):
             self.rows[name][0].setVisible(name in self._effects_shown)
         self._no_effect.setVisible(not self._effects_shown)
 
+    def show_worn(self) -> None:
+        """L'effet enregistré que portent les clips choisis."""
+        videos = {t.id for t in self._project.tracks_of(VIDEO)}
+        clips = [c for c in self._clips if c.track_id in videos]
+        worn = next(filter(None, (effect_of(self._project, c) for c in clips)), None)
+        known = worn is not None and worn.effect.source in self.known_effects
+        self.worn.show_clips(self._project, clips, known)
+
     def forget_effects(self) -> None:
         self._effects_shown = set()
         self.effects_cleared.emit()
@@ -1115,8 +1137,9 @@ class Inspector(QWidget):
     def _place_zones(self, name: str) -> None:
         """Le choix d'une zone sert à deux pages : il va sur celle qu'on voit."""
         if name in _ZONED and self._columns[name].indexOf(self.zones) < 0:
-            self._columns[name].insertWidget(0, self.zones)
-            place = 2 if name == "Couleur" else 1
+            first = int(name == "Effets")  # sous l'effet enregistré que porte le clip
+            self._columns[name].insertWidget(first, self.zones)
+            place = 2
             self._columns[name].insertWidget(place, self.zone_box)
             self._columns[name].insertWidget(place, self.node_box)
 
@@ -1154,6 +1177,7 @@ class Inspector(QWidget):
             self._tabs[other].setEnabled(False)
             usable = [name for name in usable if name != other]
         self._show_effects(kinds.get(VIDEO))
+        self.show_worn()
         look = part if node else kinds[VIDEO].look if VIDEO in kinds else Look()
         subject = "" if node else look.subject
         self.screen.show_cut(self._effects_of, look.screen, subject, bool(node))

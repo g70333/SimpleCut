@@ -1,5 +1,15 @@
 # Nouveautés de SimpleCut
 
+## 1.13.0
+
+- Effets réutilisables : clic droit sur un clip réglé et animé, « Enregistrer comme effet… », et il se
+  pose ensuite sur n'importe quel clip, dans tous les projets. Une scène 3D s'enregistre de la même façon.
+- Nouvel onglet « Mes effets » : aperçu animé sous la souris, à glisser sur un clip de la timeline.
+- L'effet s'adapte à la durée du clip : le début et la fin gardent leur rythme, le milieu s'allonge.
+- Les réglages choisis à l'enregistrement (texte, couleur, force d'un mouvement…) se changent sur chaque
+  clip, sans toucher aux autres.
+- Un effet tient dans un seul fichier, à envoyer à quelqu'un qui a SimpleCut.
+
 ## 1.12.0
 
 - Un ralenti peut montrer une nouvelle image à chaque instant au lieu de se répéter. Partie Vitesse,

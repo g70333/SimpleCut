@@ -8,6 +8,7 @@ from bisect import bisect_left
 from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import groupby
+from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
@@ -16,10 +17,12 @@ from PySide6.QtWidgets import QAbstractScrollArea
 
 from ..core.commands import Engine, trim_limits
 from ..core.model import AUDIO, LIMITS, SILENCE, VIDEO, Clip, Project, ProjectError
+from ..core.reusable import bare
 from ..media.source import PEAKS_PER_SECOND, SAMPLE_RATE
 from ..media.stretch import Path as SourcePath
 from . import theme
 from .curves import diamond
+from .effect_library import EFFECT_MIME, content
 from .icons import pixmap
 from .media_panel import MEDIA_MIME
 from .sound_library import SOUND_MIME
@@ -65,6 +68,7 @@ class _Drag:
     kept: set[int] = field(default_factory=set)  # sélection à laquelle un cadre s'ajoute
     media: list[int] = field(default_factory=list)  # médias venus de la liste
     files: list[dict] = field(default_factory=list)  # ou des fichiers pas encore importés
+    effect: str = ""  # ou un effet enregistré
 
 
 def key_frames(clip: Clip) -> set[int]:
@@ -104,6 +108,7 @@ class Timeline(QAbstractScrollArea):
     key_menu_requested = Signal(QPoint)
     marker_menu_requested = Signal(QPoint, int)
     marker_opened = Signal(int)
+    dressed = Signal(object)  # un effet vient d'être posé : numéros des clips d'avant
 
     def __init__(self, engine: Engine, thumbnails: Thumbnails):
         super().__init__(objectName="panel")
@@ -719,7 +724,7 @@ class Timeline(QAbstractScrollArea):
                 self.select(chosen if drag.alone else self._engine.project.with_partners(chosen))
         self._commit()
 
-    def _show(self, name: str, **args) -> None:
+    def _show(self, name: str, /, **args) -> None:
         """Montre le résultat exact de la commande avant de la lancer."""
         try:
             self._ghost = name, args, self._engine.preview(name, **args)
@@ -767,7 +772,7 @@ class Timeline(QAbstractScrollArea):
     # --- Dépôt d'un média
 
     def dragEnterEvent(self, event) -> None:
-        if event.mimeData().hasFormat(MEDIA_MIME) or event.mimeData().hasFormat(SOUND_MIME):
+        if any(map(event.mimeData().hasFormat, (MEDIA_MIME, SOUND_MIME, EFFECT_MIME))):
             event.acceptProposedAction()
         else:
             event.ignore()  # la fenêtre s'occupe des fichiers
@@ -776,12 +781,38 @@ class Timeline(QAbstractScrollArea):
         self._drag = _Drag("drop", at=event.position())
         if event.mimeData().hasFormat(SOUND_MIME):
             self._drag.files = json.loads(bytes(event.mimeData().data(SOUND_MIME)))
+        elif event.mimeData().hasFormat(EFFECT_MIME):
+            self._drag.effect = bytes(event.mimeData().data(EFFECT_MIME)).decode()
         else:
             self._drag.media = json.loads(bytes(event.mimeData().data(MEDIA_MIME)))
         self._advance(self._drag)
         event.acceptProposedAction()
 
+    def _drop_effect(self, drag: _Drag) -> None:
+        """Un effet va au clip visé, ou à tous les clips choisis si celui-ci en fait partie."""
+        project = self._engine.project
+        try:
+            found = content(drag.effect)
+        except ProjectError as error:
+            self.failed.emit(str(error))
+            return
+        videos = {t.id for t in project.tracks_of(VIDEO)}
+        clip, _part = self._hit(drag.at)
+        if clip and clip.track_id not in videos:  # visé par son son
+            clip = next((c for c in project.partners(clip) if c.track_id in videos), None)
+        ids = [clip.id] if clip else []
+        if clip and clip.id in self.selection:
+            chosen = (c for c in project.clips if c.id in self.selection)
+            ids = [c.id for c in chosen if c.track_id in videos and not c.rig]
+        start = self._frame(drag.at.x())
+        start = max(0, start + self._snap([start]))
+        name = Path(drag.effect).stem
+        self._show("add_effect", content=found, name=name, clip_ids=ids, start=start)
+
     def _drop(self, drag: _Drag) -> None:
+        if drag.effect:
+            self._drop_effect(drag)
+            return
         first = None if drag.files else self._engine.project.get_media(drag.media[0])
         start = self._frame(drag.at.x())
         start = max(0, start + self._snap([start]))
@@ -796,7 +827,13 @@ class Timeline(QAbstractScrollArea):
         self._cancel_drag()
 
     def dropEvent(self, event) -> None:
+        worn = self._drag is not None and bool(self._drag.effect)
+        if worn and self._ghost is None:
+            self.failed.emit("Déposer cet effet sur un clip vidéo, une image ou un titre")
+        before = {c.id for c in self._engine.project.clips}
         self._commit()
+        if worn:
+            self.dressed.emit(before)
         event.acceptProposedAction()
 
     # --- Dessin
@@ -992,12 +1029,16 @@ class Timeline(QAbstractScrollArea):
         painter.setClipPath(shape, Qt.ClipOperation.IntersectClip)
         painter.fillPath(shape, fill)
         body = area.adjusted(0, _LABEL, 0, 0)
+        shown, name = bare(project, clip), media.name  # le plan se reconnaît, même sous un effet
+        if shown is not clip:
+            media = project.source(shown)
+            name = f"{media.name}  +  {name}"
         if track.kind == VIDEO:
-            self._paint_frames(painter, project, clip, media, body)
+            self._paint_frames(painter, project, shown, media, body)
         else:
-            self._paint_wave(painter, project, clip, media, body)
+            self._paint_wave(painter, project, shown, media, body)
         self._paint_fades(painter, project, clip, area)
-        self._paint_label(painter, clip, media, area)
+        self._paint_label(painter, clip, name, area)
         self._paint_handles(painter, clip, body, track.kind)
         self._paint_keys(painter, clip, area)
         if track.id not in project.playing:
@@ -1009,20 +1050,19 @@ class Timeline(QAbstractScrollArea):
         painter.setPen(QPen(QColor(colors.text if selected else colors.back), 2 if selected else 1))
         painter.drawPath(shape)
 
-    def _paint_label(self, painter: QPainter, clip: Clip, media, area: QRectF) -> None:
+    def _paint_label(self, painter: QPainter, clip: Clip, name: str, area: QRectF) -> None:
         # Le nom reste lisible même quand le début du clip sort de l'écran.
         left = max(area.left(), HEADER) + 7
         colors, ratio = theme.current, self.devicePixelRatioF()
-        for shown, name in ((clip.anchor, "anchor"), (clip.link, "link")):
+        for shown, sign in ((clip.anchor, "anchor"), (clip.link, "link")):
             if shown and area.right() - left > 40:
                 painter.drawPixmap(
-                    QPointF(left - 2, area.top() + 3), pixmap(name, 12, colors.quiet, ratio)
+                    QPointF(left - 2, area.top() + 3), pixmap(sign, 12, colors.quiet, ratio)
                 )
                 left += 14
         room = QRectF(left, area.top() + 1, area.right() - left - 6, _LABEL)
         if room.width() > 22:
             elide = Qt.TextElideMode.ElideRight
-            name = media.name
             if clip.paced:
                 inside = (p.speed for p in clip.ramp if 0 < p.at < clip.length)
                 speeds = (clip.speed, *inside, clip.speed_end)

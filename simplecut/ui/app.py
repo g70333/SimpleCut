@@ -49,7 +49,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core import graph
+from ..core import graph, reusable
 from ..core.commands import Engine
 from ..core.model import (
     AUDIO,
@@ -75,7 +75,7 @@ from ..core.model import (
 )
 from ..core.motions import BUILT, record
 from ..core.storage import glimpse, load, save
-from ..media import between, fonts, heic
+from ..media import between, effect_file, fonts, heic
 from ..media.proxy import HEAVY
 from ..media.source import probe
 from ..motion.follow import Request, around, framed, span
@@ -91,6 +91,9 @@ from .assistant import AssistantPanel, AssistantRunner
 from .converter import Converter
 from .courier import Courier
 from .cowork import Cowork, CoworkWindow
+from .effect_dialog import EffectDialog, candidates
+from .effect_library import EffectKeeper, EffectPanel, content
+from .effect_section import effect_of
 from .effects_page import PRESETS
 from .export import ExportDialog
 from .follower import Follow, FollowRunner
@@ -98,7 +101,7 @@ from .font_picker import recent, remember
 from .free_view import FreeView
 from .home import VERTICAL, Home, at_start
 from .icons import IconButton, icon
-from .inspector import Inspector
+from .inspector import FIELDS, Inspector
 from .isolator import BetweenRunner, IsolateRunner
 from .made_box import SoundMaker
 from .media_panel import MediaPanel
@@ -325,6 +328,9 @@ class MainWindow(QMainWindow):
         self.inspector.add_color_actions(self.act_copy, self.act_paste_color)
         self.media = MediaPanel(self.thumbnails, self.act_import)
         self.sounds = SoundPanel(lambda: self.player.listened)
+        self.effects = EffectPanel()
+        self.keeper = EffectKeeper(self)
+        self._connect_effects()
         self.maker = SoundMaker()
         self.sounds.wanted.connect(self.maker.ask)
         self.sounds.placed.connect(self._place_sounds)
@@ -591,6 +597,7 @@ class MainWindow(QMainWindow):
             "Médias": self.media,
             "Sons": self.sounds,
             "Texte": self.words,
+            "Mes effets": self.effects,
         }
         named |= {"Assistant": self.helper, "Scopes": self.scopes}
         for name, page in named.items():
@@ -814,7 +821,7 @@ class MainWindow(QMainWindow):
 
     def _changed(self, project: Project) -> None:
         self._show_project(project)
-        self.media.show_media(project.media)
+        self.media.show_media(tuple(m for m in project.media if not m.effect))
         self.proxies.follow(project.media)
         self.courier.follow(project.media)
         self._moved(self.player.frame)
@@ -822,6 +829,7 @@ class MainWindow(QMainWindow):
         self._selected()
 
     def _show_project(self, project: Project) -> None:
+        project = reusable.filled(project)
         self.player.set_project(project)
         self.preview.set_project(project)
 
@@ -2025,8 +2033,125 @@ class MainWindow(QMainWindow):
             self.timeline.select({clip_id})
             self.inspector._choose("Image")
             self.inspector.title.edit()
+        elif effect_of(project, clip):
+            self._open_effect(clip_id)
         elif project.source(clip).is_sequence:
             self._open_sequence(clip.media_id)
+
+    # --- Effets enregistrés
+
+    def _connect_effects(self) -> None:
+        panel, worn = self.effects, self.inspector.worn
+        panel.wanted.connect(lambda path: self._attempt(lambda: self._put_effect(path)))
+        panel.creating.connect(lambda: self._attempt(self._keep_effect))
+        panel.failed.connect(self._say)
+        panel.changed.connect(self._know_effects)
+        self.keeper.kept.connect(self._effect_kept)
+        self.keeper.failed.connect(self._say)
+        self.timeline.dressed.connect(self._dressed)
+        worn.turning.connect(
+            lambda ids, knob, value: self._try_effect("turn_knob", ids, knob=knob, value=value)
+        )
+        worn.turned.connect(
+            lambda ids, knob, value: self._edit_effect("turn_knob", ids, knob=knob, value=value)
+        )
+        worn.pacing.connect(lambda ids, pace: self._try_effect("fit_effects", ids, pace=pace))
+        worn.paced.connect(lambda ids, pace: self._edit_effect("fit_effects", ids, pace=pace))
+        worn.fitted.connect(lambda ids: self._edit_effect("fit_effects", ids))
+        worn.opened.connect(self._open_effect)
+        worn.updated.connect(lambda clip: self._attempt(lambda: self._update_effect(clip)))
+        worn.dropped.connect(self._drop_effects)
+        panel.refresh()
+
+    def _know_effects(self) -> None:
+        self.inspector.known_effects = {e.source for e in self.effects.effects}
+        self.inspector.show_worn()
+
+    def _try_effect(self, command: str, clip_ids: list[int], **values) -> None:
+        self._attempt(
+            lambda: self._show_project(self.engine.preview(command, clip_ids=clip_ids, **values))
+        )
+
+    def _edit_effect(self, command: str, clip_ids: list[int], **values) -> None:
+        self._attempt(lambda: self.engine.run(command, clip_ids=clip_ids, **values))
+        self._show_project(self.engine.project)  # même si rien n'a changé ou en cas de refus
+        self._selected()
+
+    def _put_effect(self, path: str) -> None:
+        """Pose un effet sur les clips choisis, sinon sur celui que montre la tête de lecture."""
+        project, frame = self.engine.project, self.player.frame
+        videos = {t.id for t in project.tracks_of(VIDEO)}
+        chosen = [c for c in self._selection() if c.track_id in videos and not c.rig]
+        found = content(path)
+        slot = reusable.has_slot(reusable.scene_of(found))
+        if not chosen and slot:
+            line = project.on_track(project.main_track.id)
+            chosen = [c for c in line if c.start <= frame < c.end]
+            if not chosen:
+                raise ProjectError("Choisir d'abord les clips qui reçoivent l'effet")
+        before = {c.id for c in project.clips}
+        ids = [c.id for c in chosen]
+        self.engine.run("add_effect", content=found, name=Path(path).stem, clip_ids=ids,
+                        start=frame)  # fmt: skip
+        self._dressed(before)
+
+    def _dressed(self, before: set[int]) -> None:
+        """Choisit ce qu'un effet vient de poser, et montre ses réglages."""
+        new = {c.id for c in self.engine.project.clips} - before
+        if new:
+            self.timeline.select(new)
+            self.inspector._choose("Effets")
+
+    def _drop_effects(self, clip_ids: list[int]) -> None:
+        self._attempt(lambda: self.engine.run("drop_effects", clip_ids=clip_ids))
+
+    def _open_effect(self, clip_id: int) -> None:
+        def show() -> None:
+            self.engine.run("own_effects", clip_ids=[clip_id])
+            self._open_sequence(self.engine.project.get_clip(clip_id).media_id)
+            if not any(c.look.space or c.rig in ("camera", "light")
+                       for c in self.engine.project.clips):  # fmt: skip
+                self._look_freely(False)  # rien n'y est dans l'espace
+
+        self._attempt(show)
+
+    def _keep_effect(self) -> None:
+        """Enregistre comme effet les clips choisis, ou la scène ouverte si rien n'est choisi."""
+        project, clips, scene = self.engine.project, self._selection(), self._in_scene()
+        whole = scene and self.left_tabs["Scène"].isChecked()
+        if whole or (scene and not clips):
+            clips, wanted = list(project.clips), {"scene_id": scene}
+            name = project.get_media(scene).name
+        else:
+            if not clips:
+                raise ProjectError("Choisir les clips qui font l'effet")
+            wanted, name = {"clip_ids": [c.id for c in clips]}, ""
+        found = reusable.gather(project, **wanted)
+        offered = candidates(project, clips, found["numbers"], FIELDS)
+        dialog = EffectDialog(self, found, offered, name, [e.name for e in self.effects.effects])
+        if not dialog.exec():
+            return
+        path = effect_file.place(dialog.name.text())
+        there = next((e for e in self.effects.effects if e.name.casefold() == path.stem.casefold()),
+                     None)  # fmt: skip
+        source = there.source if there else effect_file.new_source()
+        self.keeper.keep(dialog.content(source), there.path if there else path)
+        self._say("Enregistrement de l'effet…")
+
+    def _update_effect(self, clip_id: int) -> None:
+        """L'effet enregistré devient ce que porte ce clip."""
+        project = self.engine.project
+        media = effect_of(project, project.get_clip(clip_id))
+        found = reusable.gather(project, scene_id=media.id)
+        del found["numbers"]
+        saved = self.effects.find(media.effect.source)
+        path = saved.path if saved else effect_file.free(media.name)
+        self.keeper.keep(found, path)
+        self._say("Enregistrement de l'effet…")
+
+    def _effect_kept(self, path: str) -> None:
+        self.effects.refresh(path)
+        self._say(f"Effet « {Path(path).stem} » enregistré dans « Mes effets »")
 
     # --- Scènes 3D
 
@@ -2062,6 +2187,7 @@ class MainWindow(QMainWindow):
             lambda i: self._open_sequence(i) if i else self._attempt(self._new_scene)
         )
         panel.renamed.connect(self._rename_media)
+        panel.kept.connect(lambda: self._attempt(self._keep_effect))
 
     def _in_scene(self) -> int:
         """Le numéro de la scène ouverte, ou 0."""
@@ -2076,7 +2202,8 @@ class MainWindow(QMainWindow):
         before, self._view_shown = self._view_shown, scene
         self.left_tabs["Scène"].setVisible(bool(scene))
         self._views.setVisible(bool(scene))
-        self._place_button.setVisible(bool(scene))
+        placeable = bool(scene) and not self.engine.project.get_media(scene).effect
+        self._place_button.setVisible(placeable)  # un effet est déjà dans le montage
         if scene:
             self._last_scene = scene
             if not before:
@@ -2100,7 +2227,7 @@ class MainWindow(QMainWindow):
             self.preview.refresh()
 
     def _enter_scene(self) -> None:
-        scenes = [m.id for m in self.engine.project.media if m.is_scene]
+        scenes = [m.id for m in self.engine.project.media if m.is_scene and not m.effect]
         if self._in_scene():
             return
         if scenes:
@@ -2197,8 +2324,14 @@ class MainWindow(QMainWindow):
         project = self.engine.project
         videos = {t.id for t in project.tracks_of(VIDEO)}
         shots = [c for c in clips if c.track_id in videos and c.rig in ("", "slot")]
-        filmed = [c.id for c in shots if c.fill]
-        if filmed:
+        worn = [c.id for c in shots if effect_of(project, c)]
+        filmed = [c.id for c in shots if c.fill and c.id not in worn]
+        if shots:
+            menu.addAction("Enregistrer comme effet…", lambda: self._attempt(self._keep_effect))
+        if worn:
+            menu.addAction("Ouvrir l'effet", lambda: self._open_effect(worn[0]))
+            menu.addAction("Retirer l'effet", lambda: self._drop_effects(worn))
+        elif filmed:
             clip = project.get_clip(filmed[0])
             menu.addAction("Ouvrir la scène", lambda: self._open_sequence(clip.media_id))
             menu.addAction(
@@ -2213,6 +2346,7 @@ class MainWindow(QMainWindow):
                 m
                 for m in project.media
                 if m.is_scene
+                and not m.effect
                 and m.id != project.current
                 and any(c.rig == "slot" for c in project.opened(m.id).clips)
             ]
@@ -2381,6 +2515,11 @@ class MainWindow(QMainWindow):
         if letters:
             paths = [p for p in paths if p not in letters]
             self._attempt(lambda: self._add_fonts(letters))
+        effects = [p for p in paths if p.lower().endswith(effect_file.SUFFIX)]
+        if effects:
+            paths = [p for p in paths if p not in effects]
+            self.effects.bring(effects)
+            self.left_tabs["Mes effets"].click()
         tables = [p for p in paths if p.lower().endswith(".cube")]
         if tables:
             paths = [p for p in paths if p not in tables]
@@ -2468,6 +2607,7 @@ class MainWindow(QMainWindow):
     def _keep_changes(self) -> bool:
         """Propose d'enregistrer. Renvoie False s'il faut renoncer à l'action en cours."""
         self.inspector.title.flush()
+        self.inspector.worn.flush()
         if self._recording:
             self._recording.stop()  # la prise en cours fait partie du projet
         if not self.engine.dirty:
@@ -2613,6 +2753,7 @@ class MainWindow(QMainWindow):
 
     def _write(self, path: str) -> bool:
         self.inspector.title.flush()
+        self.inspector.worn.flush()
         save(self.engine.project, path, cover=self._cover())
         self._path = path
         shelf.remember(path)
@@ -2626,6 +2767,7 @@ class MainWindow(QMainWindow):
 
     def _open_export(self) -> None:
         self.inspector.title.flush()
+        self.inspector.worn.flush()
         if self._export and self._export.isVisible():
             self._export.raise_()
             return
@@ -2763,6 +2905,7 @@ class MainWindow(QMainWindow):
 
     def _open_cowork(self) -> None:
         self.inspector.title.flush()
+        self.inspector.worn.flush()
         if self._cowork_window is None:
             self._cowork_window = CoworkWindow(
                 self, self.cowork, self.lending, self._open_servers,
@@ -2853,6 +2996,7 @@ class MainWindow(QMainWindow):
             self.proxies.stop()
             self.courier.stop()
             self.updates.stop()
+            self.keeper.stop()
             self.assistant.stop()
             self.queue.close()
             self.cowork.leave()

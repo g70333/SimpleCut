@@ -246,6 +246,9 @@ def _line(session: Session, clip: Clip) -> str:
         parts.append("vitesse " + ", ".join(f"{speed:.2g} à {part:.0%}" for part, speed in steps))
     elif data.paced:
         parts.append(f"vitesse {float(data.speed):g} à {float(data.speed_end):g}")
+    if clip.effect:
+        given = (f"{label!r}={_short(value)}" for label, value in clip.effect_settings.items())
+        parts.append(f"effet enregistré ({', '.join(given)})")
     settings = look_to_dict(data.look)
     settings.pop("zones", None)
     settings.pop("nodes", None)
@@ -850,6 +853,53 @@ def set_speed(
 def set_transition(session: Session, clip: int, kind: str, duration: float = 0.5) -> str:
     _clip(session, clip).transition(None if kind == "none" else kind, duration)
     return "Transition réglée."
+
+
+@_tool(
+    "Lecture de Mes effets",
+    "Donne les noms des effets que la personne a enregistrés, à poser avec apply_effect.",
+)
+def list_effects(session: Session) -> str:
+    return "\n".join(Project(session).effects) or "Aucun effet enregistré."
+
+
+@_tool(
+    "Pose d'un effet enregistré",
+    "Pose un effet de list_effects sur des clips. Ils changent de numéro : la réponse donne les "
+    "nouveaux et les réglages de l'effet.",
+    ("clips", "name"),
+    clips=_CLIPS,
+    name=_text("Nom de l'effet"),
+)
+def apply_effect(session: Session, clips: list[int], name: str) -> str:
+    done = [_clip(session, number).apply_effect(name) for number in clips]
+    return "\n".join(["Fait :", *(_line(session, clip) for clip in done)])
+
+
+@_tool(
+    "Réglage d'un effet enregistré",
+    "Change un réglage de l'effet que porte un clip, pour ce clip seulement, ou retire l'effet.",
+    ("clip",),
+    clip=_CLIP,
+    setting=_text("Nom du réglage, tel que read_timeline le donne"),
+    value=_number("Nouvelle valeur. Pour un réglage animé, la force du mouvement : 1 à l'origine"),
+    text=_text("Nouvelle valeur d'un texte ou d'une couleur, comme #ff0000"),
+    speed=_number("Vitesse des mouvements, 1 à l'origine", 0.25, 4),
+    remove={"type": "boolean"},
+)
+def set_effect(
+    session: Session, clip: int, setting: str = "", value: float | None = None,
+    text: str | None = None, speed: float | None = None, remove: bool = False,
+) -> str:  # fmt: skip
+    worn = _clip(session, clip)
+    if remove:
+        worn.remove_effect()
+        return "Effet retiré."
+    new = text if value is None else value
+    if bool(setting) != (new is not None):
+        raise ProjectError("Donner setting avec value, ou avec text")
+    worn.set_effect(speed, **({setting: new} if setting else {}))
+    return _line(session, worn)
 
 
 @_tool(

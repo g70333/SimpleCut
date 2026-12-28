@@ -38,6 +38,30 @@ class ProjectError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class Knob:
+    """Un réglage d'un effet, montré sans avoir à l'ouvrir."""
+
+    label: str
+    clip: int  # élément de la scène
+    name: str  # un réglage de `Look`, `title.text` ou `title.color`
+    amount: float = 1.0  # pour un réglage animé : force du mouvement
+    base: tuple[float, ...] = ()  # et ses images clés pour une force de 1
+
+
+@dataclass(frozen=True, slots=True)
+class Recipe:
+    """D'où vient une scène posée comme effet, et comment elle s'adapte : voir `core.reusable`.
+
+    Sans `source`, c'est la vidéo que montre un effet."""
+
+    source: str = ""  # numéro de l'effet enregistré
+    whole: bool = False  # étirer tout l'effet, au lieu du seul moment le plus calme
+    hold: tuple[int, int] = (0, 0)  # ce moment, en images
+    pace: float = 1.0  # vitesse de ce qui l'entoure
+    knobs: tuple[Knob, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Media:
     id: int
     path: str
@@ -51,6 +75,7 @@ class Media:
     is_image: bool = False
     is_sequence: bool = False  # montage imbriqué : son contenu est dans le projet
     is_scene: bool = False  # séquence montée dans l'espace, avec l'onglet Scène 3D
+    effect: Recipe | None = None  # scène posée comme effet, ou vidéo que montre un effet
 
     @property
     def is_model(self) -> bool:
@@ -802,6 +827,10 @@ TITLE_LIMITS = {"size": (4, 1000), "outline": (0, 60), "shadow": (0, 1), "box": 
                 "depth": (0, 5), "bevel": (0, 1), "metal": (0, 1)}  # fmt: skip
 SPEEDS = Fraction(1, 20), Fraction(20)
 MOST_LIGHTS = 8  # à la fois
+MOST_KNOBS = 16
+KNOB_TEXTS = ("title.text", "title.color", "light_color")  # réglages d'effet qui sont des textes
+PACES = 0.25, 4.0
+AMOUNTS = 3.0
 RIGS = {"camera": "Caméra", "light": "Lumière", "slot": "Emplacement vidéo"}
 
 
@@ -1434,6 +1463,8 @@ def check(project: Project, known: Project | None = None) -> Project:
     for m in project.media:
         if m.duration <= 0 or not (m.has_video or m.has_audio) or (m.is_image and m.has_audio):
             raise ProjectError(f"Média invalide : {m.name}")
+        if m.effect and m.effect.source:
+            _check_recipe(m)
     nested = {m.id for m in project.media if m.is_sequence}
     if sorted(s.id for s in sequences) != sorted({0, *nested}):
         raise ProjectError("Séquences incohérentes")
@@ -1447,6 +1478,21 @@ def check(project: Project, known: Project | None = None) -> Project:
     if places != sorted(set(places)) or not all(s in {0, *nested} and at >= 0 for s, at in places):
         raise ProjectError("Repères incohérents")
     return project
+
+
+def _check_recipe(media: Media) -> None:
+    recipe = media.effect
+    first, last = recipe.hold
+    if not media.is_scene or not 0 <= first <= last or not PACES[0] <= recipe.pace <= PACES[1]:
+        raise ProjectError(f"Effet invalide : {media.name}")
+    if len(recipe.knobs) > MOST_KNOBS:
+        raise ProjectError(f"Un effet montre au plus {MOST_KNOBS} réglages")
+    for knob in recipe.knobs:
+        known = knob.name in KNOB_TEXTS or (part_of(knob.name)[0] == 0 and knob.name in LIMITS)
+        if not known or not 0 < len(knob.label) <= 60 or not all(map(math.isfinite, knob.base)):
+            raise ProjectError(f"Réglage d'effet invalide : {knob.label}")
+        if not 0 <= knob.amount <= AMOUNTS:
+            raise ProjectError(f"Réglage hors limites : {knob.label}")
 
 
 # Ce qu'un clip montre, où qu'il soit posé.
@@ -1596,6 +1642,7 @@ def to_dict(project: Project) -> dict[str, Any]:
                 "is_image": m.is_image,
                 "is_sequence": m.is_sequence,
                 "is_scene": m.is_scene,
+                "effect": recipe_to_dict(m.effect) if m.effect else None,
             }
             for m in project.media
         ],
@@ -1615,6 +1662,35 @@ def to_dict(project: Project) -> dict[str, Any]:
             for s in project.sequences
         ],
     }  # fmt: skip
+
+
+def recipe_to_dict(recipe: Recipe) -> dict[str, Any]:
+    knobs = [
+        {"label": k.label, "clip": k.clip, "name": k.name, "amount": k.amount, "base": list(k.base)}
+        for k in recipe.knobs
+    ]
+    return {"source": recipe.source, "whole": recipe.whole, "hold": list(recipe.hold),
+            "pace": recipe.pace, "knobs": knobs}  # fmt: skip
+
+
+def recipe_from(values: dict[str, Any]) -> Recipe:
+    first, last = values.get("hold", (0, 0))
+    return Recipe(
+        source=str(values.get("source", ""))[:64],
+        whole=bool(values.get("whole")),
+        hold=(int(first), int(last)),
+        pace=float(values.get("pace", 1.0)),
+        knobs=tuple(
+            Knob(
+                str(k["label"]),
+                int(k["clip"]),
+                str(k["name"]),
+                float(k.get("amount", 1.0)),
+                tuple(map(float, k.get("base", ()))),
+            )
+            for k in values.get("knobs", ())
+        ),
+    )
 
 
 def clip_to_dict(c: Clip) -> dict[str, Any]:
@@ -1667,6 +1743,7 @@ def from_dict(data: dict[str, Any]) -> Project:
                 is_image=bool(m["is_image"]),
                 is_sequence=bool(m.get("is_sequence")),
                 is_scene=bool(m.get("is_scene")),
+                effect=recipe_from(m["effect"]) if m.get("effect") else None,
             )
             for m in data["media"]
         )

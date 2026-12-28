@@ -56,6 +56,10 @@ def main(arguments: list[str] | None = None) -> int:
         from .media.between import run_task as fill
 
         return fill(arguments[1])
+    if arguments[:1] == ["effect-job"]:
+        from .media.effect_file import run_task as keep
+
+        return keep(arguments[1])
     if arguments[:1] == ["pose-job"]:
         from .matting.pose import run_task as pose
 

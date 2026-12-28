@@ -57,6 +57,7 @@ Tous les raccourcis se changent avec **F1**.
 | **[3D](docs/mode-d-emploi.md#3d)** | Clips dans l'espace, caméra, lumières, titres en relief, objets `.glb` et `.gltf` |
 | **[Marionnette](docs/mode-d-emploi.md#marionnette)** | Un personnage tiré d'une seule image, qu'on fait bouger en tirant ses mains, ses pieds ou sa tête |
 | **[Scène 3D](docs/mode-d-emploi.md#scène-3d)** | Des dizaines de décors en profondeur, une caméra qui les traverse, une vidéo au bout |
+| **[Mes effets](docs/mode-d-emploi.md#mes-effets)** | Un effet fait une fois se pose sur n'importe quel clip, s'adapte à sa durée et s'envoie en un fichier |
 | **[Son](docs/mode-d-emploi.md#son)** | 23 effets, console de mixage, sons rangés par dossiers, voix au micro, rythme repéré, surround 5.1 et 7.1 |
 | **[Export](docs/mode-d-emploi.md#vitesse-dexport)** | 53 formats, taille et durée estimées avant de lancer, file d'attente, conversion par lots |
 | **[À plusieurs](docs/mode-d-emploi.md#monter-à-plusieurs)** | Montage partagé en direct, [calculs confiés à un autre PC](docs/mode-d-emploi.md#confier-les-calculs-à-un-autre-pc), connexions chiffrées |
