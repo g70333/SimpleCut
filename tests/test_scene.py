@@ -190,7 +190,7 @@ def test_big_photos_are_reduced_in_a_scene(engine, scene, tmp_path):
     video.close()
 
 
-def test_a_filmed_clip_is_exported(engine, flats, scene, tmp_path):  # noqa: F811
+def test_a_filmed_clip_is_exported(opengl, engine, flats, scene, tmp_path):  # noqa: F811
     number, ids = scene
     engine.run("add_slot")
     engine.run("add_layers", media_ids=[ids[2]])
